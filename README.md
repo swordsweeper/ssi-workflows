@@ -16,18 +16,19 @@ only lets another organization call a reusable workflow from a public repo.
 
 Runs `/ssi:review-pr --unattended` on a PR once its other checks finish.
 
-- With `post: false` (the default), nothing leaves the runner. The review is
-  uploaded as the run's `review-pr-<number>` artifact.
-- With `post: true`, the review is posted as the App. The PR gets a
-  `needs-human` label when it has a destructive migration or touches the
-  project's `automation.sensitive_paths`, and its Jira ticket moves.
+- With `post: true` (the default), the review is posted as the App. The PR
+  gets a `needs-human` label when it has a destructive migration or touches
+  the project's `automation.sensitive_paths`. With the Jira secrets set, its
+  ticket moves too.
+- With `post: false`, nothing leaves the runner.
+- Either way, the review is uploaded as the run's `review-pr-<number>` artifact.
 
 | Input | Required | Meaning |
 |---|---|---|
 | `pr_number` | yes | The PR to review |
 | `companion` | no | The project's companion repo name, e.g. `abs-portal-claude` |
 | `jira_board_keys` | no | Board key prefixes to find the PR's ticket by, space separated, e.g. `RLY` |
-| `post` | no | `true` to post. Default `false` |
+| `post` | no | `false` to only preview. Default `true` |
 | `claude_settings_ref` | no | The `claude-settings` ref to load `ssi` from. Default `master` |
 
 | Secret | Required | Meaning |
@@ -35,7 +36,7 @@ Runs `/ssi:review-pr --unattended` on a PR once its other checks finish.
 | `CLAUDE_CODE_OAUTH_TOKEN` | yes | Claude Code's token. Usage bills to the account that created it |
 | `SSI_APP_CLIENT_ID` | yes | The ssi GitHub App's client ID |
 | `SSI_APP_PRIVATE_KEY` | yes | The ssi GitHub App's private key |
-| `JIRA_EMAIL`, `JIRA_API_TOKEN` | no | The Jira account the ticket moves as. Read only with `post: true` |
+| `JIRA_EMAIL`, `JIRA_API_TOKEN` | no | The Jira account the ticket moves as. Without them the review still posts and the ticket stays put |
 
 A project's stub, at `.github/workflows/ssi_review.yml`:
 
@@ -65,7 +66,6 @@ jobs:
       pr_number: ${{ github.event.pull_request.number }}
       companion: <project>-claude
       jira_board_keys: <KEY>
-      post: false
     # Listed one by one: `secrets: inherit` doesn't reach another organization.
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

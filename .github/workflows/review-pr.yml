@@ -5,10 +5,11 @@ name: SSI Review
 # It runs in the caller's repo, with the caller's runner and secrets; this file
 # only provides the steps, so it holds no secrets and no company knowledge.
 #
-# With post: false (the default) nothing leaves the runner: the review is
-# uploaded as a run artifact. With post: true the review, its labels and the
-# Jira transition go out, and only those: ssi's outward gate lets nothing else
-# through on a runner (claude-settings: plugins/ssi/steps/review-unattended.md §4).
+# With post: true (the default) the review, its labels and the Jira transition
+# go out, and only those: ssi's outward gate lets nothing else through on a
+# runner (claude-settings: plugins/ssi/steps/review-unattended.md §4). With
+# post: false nothing leaves the runner. Either way the review is also
+# uploaded as a run artifact.
 on:
   workflow_call:
     inputs:
@@ -24,9 +25,9 @@ on:
         type: string
         default: ''
       post:
-        description: Post the review, labels and Jira transition. Off until preview reviews look right.
+        description: Post the review, labels and Jira transition. false only previews, as a run artifact.
         type: boolean
-        default: false
+        default: true
       claude_settings_ref:
         description: The claude-settings branch, tag or commit to load ssi from
         type: string
@@ -167,7 +168,7 @@ jobs:
         claude_args: >-
           --allowedTools Bash,Read,Write,Edit,Glob,Grep,Agent,Skill,ToolSearch,WebFetch
 
-    # Preview mode's output, and the record of what a posting run sent.
+    # The record of what a posting run sent, or a preview's only output.
     - if: always()
       uses: actions/upload-artifact@v4
       with:
