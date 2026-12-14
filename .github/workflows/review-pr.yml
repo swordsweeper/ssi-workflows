@@ -1,0 +1,178 @@
+name: SSI Review
+
+# Reusable: runs /ssi:review-pr --unattended on one PR, as the ssi GitHub App.
+# A project opts in with a stub that calls this on pull_request (see README.md).
+# It runs in the caller's repo, with the caller's runner and secrets; this file
+# only provides the steps, so it holds no secrets and no company knowledge.
+#
+# With post: false (the default) nothing leaves the runner: the review is
+# uploaded as a run artifact. With post: true the review, its labels and the
+# Jira transition go out, and only those: ssi's outward gate lets nothing else
+# through on a runner (claude-settings: plugins/ssi/steps/review-unattended.md §4).
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        type: number
+        required: true
+      companion:
+        description: The project's swordsweeper/<project>-claude repo name, e.g. abs-portal-claude
+        type: string
+        default: ''
+      jira_board_keys:
+        description: Jira board key prefixes to find the PR's ticket by, space separated, e.g. "RLY"
+        type: string
+        default: ''
+      post:
+        description: Post the review, labels and Jira transition. Off until preview reviews look right.
+        type: boolean
+        default: false
+      claude_settings_ref:
+        description: The claude-settings branch, tag or commit to load ssi from
+        type: string
+        default: master
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      SSI_APP_CLIENT_ID:
+        required: true
+      SSI_APP_PRIVATE_KEY:
+        required: true
+      JIRA_EMAIL:
+        required: false
+      JIRA_API_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+    # Two tokens from one App: one for swordsweeper's private repos (the
+    # skills and the project's companion), one for the project repo (the PR,
+    # its review and labels). Neither is a person's token.
+    - id: ssi
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ secrets.SSI_APP_CLIENT_ID }}
+        private-key: ${{ secrets.SSI_APP_PRIVATE_KEY }}
+        owner: swordsweeper
+        repositories: claude-settings${{ inputs.companion != '' && format(',{0}', inputs.companion) || '' }}
+    - id: bot
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ secrets.SSI_APP_CLIENT_ID }}
+        private-key: ${{ secrets.SSI_APP_PRIVATE_KEY }}
+
+    # The project at the workspace root, where Claude runs. claude-settings and
+    # the companion go beside it, as on an engineer's machine: ssi finds the
+    # companion as ../<project>-claude.
+    - uses: actions/checkout@v4
+      with:
+        token: ${{ steps.bot.outputs.token }}
+        # Blast-radius greps and merge-base checks need history.
+        fetch-depth: 0
+    - uses: actions/checkout@v4
+      with:
+        repository: swordsweeper/claude-settings
+        ref: ${{ inputs.claude_settings_ref }}
+        path: .ssi/claude-settings
+        token: ${{ steps.ssi.outputs.token }}
+    - if: inputs.companion != ''
+      uses: actions/checkout@v4
+      with:
+        repository: swordsweeper/${{ inputs.companion }}
+        path: .ssi/${{ inputs.companion }}
+        token: ${{ steps.ssi.outputs.token }}
+    - name: Move claude-settings and the companion beside the project
+      run: |
+        mv .ssi/* ..
+        rmdir .ssi
+
+    # Wait for the PR's other checks, so the review sees CI's result. This
+    # workflow's own run is left out, or it would wait on itself. Past the
+    # deadline the review goes ahead and says CI is still running.
+    - name: Wait for the PR's checks
+      env:
+        GH_TOKEN: ${{ steps.bot.outputs.token }}
+        PR: ${{ inputs.pr_number }}
+        SELF: ${{ github.workflow }}
+      run: |
+        sleep 30
+        deadline=$((SECONDS + 2400))
+        while [ "$SECONDS" -lt "$deadline" ]; do
+          pending=$(gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" --json workflow,bucket \
+            --jq '[.[] | select(.workflow != env.SELF and .bucket == "pending")] | length' || true)
+          [ "${pending:-0}" = 0 ] && exit 0
+          echo "Waiting on $pending check(s)..."
+          sleep 30
+        done
+        echo "::notice::Checks still pending after 40 minutes; reviewing anyway."
+
+    # The ssi skills and the outward gate read these. They go through
+    # $GITHUB_ENV because claude-code-action's own step env shadows a job-level
+    # env: block. The gate reads them from the hook's environment, which a
+    # command Claude runs can't change.
+    - name: Set the pipeline's environment
+      env:
+        GH_TOKEN: ${{ steps.bot.outputs.token }}
+        PR: ${{ inputs.pr_number }}
+        POST: ${{ inputs.post }}
+        BOARD_KEYS: ${{ inputs.jira_board_keys }}
+        BOT_SLUG: ${{ steps.bot.outputs.app-slug }}
+        JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+        JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      run: |
+        {
+          echo "SSI_PIPELINE=review-pr"
+          echo "SSI_PR_NUMBER=$PR"
+          echo "SSI_BOT_LOGIN=${BOT_SLUG}[bot]"
+          echo "GH_TOKEN=$GH_TOKEN"
+        } >> "$GITHUB_ENV"
+        [ "$POST" = true ] || exit 0
+
+        # The ticket the review may move: the first board key in the PR title,
+        # then in its branch, matched the way /ssi:review-pr matches it.
+        key=""
+        if [ -n "$BOARD_KEYS" ] && [ -n "$JIRA_EMAIL" ] && [ -n "$JIRA_API_TOKEN" ]; then
+          alts=$(printf '%s' "$BOARD_KEYS" | tr -s ' ,' '|')
+          key=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title,headRefName --jq '.title + "\n" + .headRefName' \
+            | grep -oiE "(^|[^a-z])($alts)-[0-9]+" | head -1 | sed 's/^[^A-Za-z]//' | tr '[:lower:]' '[:upper:]' || true)
+        fi
+        if [ -n "$key" ]; then
+          {
+            echo "SSI_JIRA_KEY=$key"
+            echo "JIRA_EMAIL=$JIRA_EMAIL"
+            echo "JIRA_API_TOKEN=$JIRA_API_TOKEN"
+          } >> "$GITHUB_ENV"
+        fi
+
+    - uses: anthropics/claude-code-action@v1
+      with:
+        claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        github_token: ${{ steps.bot.outputs.token }}
+        plugin_marketplaces: ${{ github.workspace }}/../claude-settings
+        plugins: ssi@swordsweeper
+        prompt: >-
+          /ssi:review-pr ${{ inputs.pr_number }} ${{ github.repository }} --unattended
+          ${{ inputs.post && '--post' || '' }}
+        # Bash is allowed whole: the review runs many read-only git, gh, jq and
+        # awk commands. What leaves the runner is still decided by ssi's
+        # outward gate, which runs before the permission check.
+        claude_args: >-
+          --allowedTools Bash,Read,Write,Edit,Glob,Grep,Agent,Skill,ToolSearch,WebFetch
+
+    # Preview mode's output, and the record of what a posting run sent.
+    - if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: review-pr-${{ inputs.pr_number }}
+        path: |
+          docs/pr-${{ inputs.pr_number }}-review.*
+          docs/pr-${{ inputs.pr_number }}-self-review.*
+        if-no-files-found: warn
