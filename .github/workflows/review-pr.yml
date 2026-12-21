@@ -6,8 +6,8 @@ name: SSI Review
 # only provides the steps, so it holds no secrets and no company knowledge.
 #
 # With post: true (the default) ssi's outward gate lets out the review, its
-# labels and the Jira transition, and asks about any other write it recognizes,
-# which nobody on a runner can answer (claude-settings:
+# labels and the Jira transition, and refuses any other write it recognizes,
+# since nobody on a runner can answer (claude-settings:
 # plugins/ssi/steps/review-unattended.md §4). With post: false it lets out none
 # of them, and the GitHub token is read-only. The gate guards against mistakes and isn't a sandbox, so the tokens
 # below carry only what a review needs. Either way the review is also uploaded
@@ -181,18 +181,25 @@ jobs:
           fi
         } >> "$GITHUB_ENV"
 
-        # The PR's ticket, which a posting review may move: the first board key
-        # in the PR title, then in its branch, matched the way /ssi:review-pr
-        # matches it.
+        # The PR's ticket, which a posting review may move: the board key in the
+        # PR title or its branch, matched the way /ssi:review-pr matches it.
+        # When they name more than one ticket, which one is the PR's own is a
+        # guess, so none is moved. The review still reads them.
         key=""
+        keys=0
         if [ -n "$BOARD_KEYS" ] && [ -n "$JIRA_EMAIL" ] && [ -n "$JIRA_API_TOKEN" ]; then
           alts=$(printf '%s' "$BOARD_KEYS" | tr -s ' ,' '|')
-          key=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title,headRefName --jq '.title + "\n" + .headRefName' \
-            | grep -oiE "(^|[^a-z])($alts)-[0-9]+" | head -1 | sed 's/^[^A-Za-z]//' | tr '[:lower:]' '[:upper:]' || true)
+          found=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title,headRefName --jq '.title + "\n" + .headRefName' \
+            | grep -oiE "(^|[^a-z])($alts)-[0-9]+" | sed 's/^[^A-Za-z]//' | tr '[:lower:]' '[:upper:]' | sort -u || true)
+          keys=$(printf '%s' "$found" | grep -c . || true)
+          key=$(printf '%s' "$found" | head -n 1)
+        fi
+        if [ "$keys" -gt 1 ]; then
+          echo "::notice::The PR names $keys tickets ($(printf '%s' "$found" | paste -sd, -)); the review won't move any of them."
         fi
         if [ -n "$key" ]; then
           {
-            if [ "$POST" = true ]; then echo "SSI_JIRA_KEY=$key"; fi
+            if [ "$POST" = true ] && [ "$keys" = 1 ]; then echo "SSI_JIRA_KEY=$key"; fi
             echo "JIRA_EMAIL=$JIRA_EMAIL"
             echo "JIRA_API_TOKEN=$JIRA_API_TOKEN"
           } >> "$GITHUB_ENV"
@@ -211,8 +218,11 @@ jobs:
         # Bash is allowed whole: the review runs many read-only git, gh, jq and
         # awk commands. ssi's outward gate runs before the permission check and
         # stops the writes it recognizes; the token's permissions limit the rest.
+        # The web tools are off: the gate doesn't see them, and the Jira login
+        # is in the environment, so a fetched URL could carry it off the runner.
         claude_args: >-
-          --allowedTools Bash,Read,Write,Edit,Glob,Grep,Agent,Skill,ToolSearch,WebFetch
+          --allowedTools Bash,Read,Write,Edit,Glob,Grep,Agent,Skill,ToolSearch
+          --disallowedTools WebFetch,WebSearch
 
     # The record of what a posting run sent, or a preview's only output.
     - if: always()
