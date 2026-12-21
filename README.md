@@ -19,7 +19,8 @@ Runs `/ssi:review-pr --unattended` on a PR once its other checks finish.
 - With `post: true` (the default), the review is posted as the App. The PR
   gets a `needs-human` label when it has a destructive migration, or touches
   `.github/workflows/` or the project's `automation.sensitive_paths`. With the
-  Jira secrets set, its ticket moves too.
+  Jira secrets set, its ticket moves too. If the title and branch name more
+  than one ticket, none of them moves.
 - With `post: false`, it's a preview: the review, labels and ticket move are
   all held back.
 - The bot doesn't approve unless the stub sets `allow_approve: true`. A clean
@@ -28,6 +29,8 @@ Runs `/ssi:review-pr --unattended` on a PR once its other checks finish.
 - A PR with merge conflicts isn't reviewed until they're resolved: GitHub
   doesn't run `pull_request` workflows on one.
 - Either way, the review is uploaded as the run's `review-pr-<number>` artifact.
+- The review runs without the web tools (`WebFetch`, `WebSearch`), because the
+  Jira login is in its environment.
 
 | Input | Required | Meaning |
 |---|---|---|
